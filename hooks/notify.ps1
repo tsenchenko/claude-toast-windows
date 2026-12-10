@@ -232,6 +232,37 @@ if ($body.Length -gt 200) { $body = $body.Substring(0, 197) + '...' }
 $launchUrl = 'claude-focus://activate'
 if ($leaf) { $launchUrl = "claude-focus://activate/$([Uri]::EscapeDataString($leaf))" }
 
+# Toast journal: one JSON line per toast actually shown, with the context the
+# decision log lacks — the session, Claude's last message, and the background
+# tasks still running. Used to tell a real "turn finished" Stop from a mid-work
+# Stop (Claude ended the turn but background subagents/shells will wake it up).
+$journalFile = Join-Path $env:TEMP 'claude-toast-journal.jsonl'
+function Write-ToastJournal {
+    try {
+        if ((Test-Path $journalFile) -and (Get-Item $journalFile).Length -gt 1MB) { Move-Item -Force $journalFile "$journalFile.old" }
+        $tasks = @()
+        if ($data -and $data.background_tasks) {
+            foreach ($t in $data.background_tasks) {
+                $tasks += [ordered]@{ id = [string]$t.id; type = [string]$t.type; status = [string]$t.status; description = [string]$t.description }
+            }
+        }
+        $last = if ($data -and $data.last_assistant_message) { [string]$data.last_assistant_message } else { '' }
+        if ($last.Length -gt 500) { $last = $last.Substring(0, 500) + '...' }
+        $rec = [ordered]@{
+            ts               = [DateTime]::Now.ToString('yyyy-MM-dd HH:mm:ss')
+            event            = $Event
+            project          = $leaf
+            session_id       = $sessionId
+            title            = $title
+            body             = $body
+            last_message     = $last
+            background_tasks = $tasks
+            transcript_path  = if ($data) { [string]$data.transcript_path } else { '' }
+        }
+        ($rec | ConvertTo-Json -Compress -Depth 5) | Out-File -FilePath $journalFile -Append -Encoding utf8
+    } catch { Log "journal write failed: $($_.Exception.Message)" }
+}
+
 try {
     Import-Module BurntToast -ErrorAction Stop
 
@@ -250,6 +281,7 @@ try {
 
     Submit-BTNotification -Content $content
     Log "submitted: '$title' / '$body'"
+    Write-ToastJournal
 } catch {
     Log "FAILED: $($_.Exception.Message)"
     exit 0
